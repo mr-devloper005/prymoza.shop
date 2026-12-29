@@ -2,13 +2,9 @@ import type { CSSProperties } from 'react'
 import type { TaskKey } from '@/lib/site-config'
 
 /*
-  Yelp-style task surfaces.
-
-  Every task (archive + detail) now shares one cohesive premium identity:
-  clean white surfaces, the signature Yelp red accent, hairline gray borders
-  and a single crisp sans-serif — exactly like Yelp. Per-task copy (kicker /
-  note) still varies so each section keeps a little voice, but the visual
-  language is unified. Tokens are delivered via CSS variables (`--tk-*`).
+  Every task shares one monochrome editorial identity. Per-task copy (kicker /
+  note) varies; the visual language does not. Tokens are delivered via CSS
+  variables (`--tk-*`).
 */
 
 export type TaskTheme = {
@@ -32,24 +28,25 @@ export type TaskTheme = {
   radius: string
 }
 
-const YELP_FONT = "'Inter', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif"
+const DISPLAY_FONT = 'var(--font-hanken), system-ui, sans-serif'
+const BODY_FONT = 'var(--font-inter), system-ui, sans-serif'
 
-// Shared Yelp palette — every task inherits this; only kicker/note differ.
+// Shared palette: every task inherits this; only kicker/note differ.
 const base = {
   dark: false,
-  fontDisplay: YELP_FONT,
-  fontBody: YELP_FONT,
-  bg: '#ffffff',
-  surface: '#ffffff',
-  raised: '#f7f7f7',
-  text: '#1a1a1a',
-  muted: '#6b6b6b',
-  line: '#e6e6e6',
-  accent: '#d32323',
-  accentSoft: '#fdecec',
-  onAccent: '#ffffff',
-  glow: 'rgba(211,35,35,0.06)',
-  radius: '0.75rem',
+  fontDisplay: DISPLAY_FONT,
+  fontBody: BODY_FONT,
+  bg: '#f9f8f4',
+  surface: '#f9f8f4',
+  raised: '#f1efe8',
+  text: '#1b1b19',
+  muted: '#66645e',
+  line: '#cbc8be',
+  accent: '#1b1b19',
+  accentSoft: '#e9e6dc',
+  onAccent: '#f9f8f4',
+  glow: 'transparent',
+  radius: '0px',
 } satisfies Omit<TaskTheme, 'kicker' | 'note'>
 
 export const taskThemes: Record<TaskKey, TaskTheme> = {

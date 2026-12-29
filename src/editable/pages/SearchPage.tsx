@@ -1,17 +1,22 @@
 import type { Metadata } from 'next'
-import Link from 'next/link'
-import { ArrowRight, Filter, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
+import { CATEGORY_OPTIONS, normalizeCategory } from '@/lib/categories'
 import { buildPageMetadata } from '@/lib/seo'
-import { fetchSiteFeed } from '@/lib/site-connector'
-import { getPostTaskKey } from '@/lib/task-data'
-import { getMockPostsForTask } from '@/lib/mock-posts'
-import { SITE_CONFIG, type TaskKey } from '@/lib/site-config'
-import type { SitePost } from '@/lib/site-connector'
-import { EditableSiteShell } from '@/editable/shell/EditableSiteShell'
+import { fetchPaginatedTaskPosts } from '@/lib/task-data'
+import { fetchSiteFeed, type SitePost } from '@/lib/site-connector'
+import type { TaskKey } from '@/lib/site-config'
 import { toPlainText } from '@/editable/cards/PostCards'
 import { pagesContent } from '@/editable/content/pages.content'
+import { categoryName, enabledTasks, getContent, taskLabel } from '@/editable/lib/posts'
+import { editableDesignContract as dc } from '@/editable/layouts/design-contract'
+import { Breadcrumb, PostGrid, type EditorialItem } from '@/editable/sections/EditorialBlocks'
+import { EditableSiteShell } from '@/editable/shell/EditableSiteShell'
 
 export const revalidate = 3
+
+const FEED_SIZE = 800
+const MAX_RESULTS = 60
+const OLDER_PAGES = [2, 3, 4]
 
 export async function generateMetadata(): Promise<Metadata> {
   return buildPageMetadata({
@@ -21,137 +26,91 @@ export async function generateMetadata(): Promise<Metadata> {
   })
 }
 
-const stripHtml = (value: string) => value.replace(/<[^>]*>/g, ' ')
-const compactText = (value: unknown) => typeof value === 'string' ? stripHtml(value).replace(/\s+/g, ' ').trim().toLowerCase() : ''
-const getContent = (post: SitePost) => post.content && typeof post.content === 'object' ? post.content as Record<string, unknown> : {}
-const getImage = (post: SitePost) => {
+const lower = (value: unknown) => toPlainText(value).toLowerCase()
+
+/** Every word must appear somewhere; title and tag phrase matches come first. */
+function score(post: SitePost, query: string) {
+  if (!query) return 1
   const content = getContent(post)
-  const media = Array.isArray(post.media) ? post.media.find((item) => typeof item?.url === 'string')?.url : ''
-  const images = Array.isArray(content.images) ? content.images.find((item) => typeof item === 'string') as string | undefined : ''
-  return media || compactRaw(content.featuredImage) || compactRaw(content.image) || compactRaw(content.thumbnail) || images || ''
-}
-const compactRaw = (value: unknown) => typeof value === 'string' ? value.trim() : ''
-const summaryOf = (post: SitePost) => {
-  const content = getContent(post)
-  // compactRaw only trims — it does NOT strip HTML — so the raw payload could leak markup
-  // into the card summary. Route every candidate through toPlainText so cards stay plain,
-  // and fall back to the article body when there's no dedicated summary/description.
-  return toPlainText(
-    (typeof post.summary === 'string' && post.summary) ||
-    compactRaw(content.description) ||
-    compactRaw(content.excerpt) ||
-    compactRaw(content.body) ||
-    '',
-  )
+  const title = lower(post.title)
+  const tags = lower((post.tags || []).join(' '))
+  if (title.includes(query)) return 4
+  if (tags.includes(query)) return 3
+  const text = [title, tags, lower(post.authorName), lower(content.description), lower(content.body), lower(content.category), lower(content.location)].join(' ')
+  if (text.includes(query)) return 2
+  return query.split(/\s+/).every((word) => text.includes(word)) ? 1 : 0
 }
 
-const matches = (post: SitePost, query: string, category: string, task: string) => {
-  const content = getContent(post)
-  const typeText = compactText(content.type)
-  if (typeText === 'comment') return false
-  const derivedTask = getPostTaskKey(post) || typeText
-  if (task && derivedTask !== task) return false
-  const categoryText = compactText(content.category)
-  const tagsText = compactText(Array.isArray(post.tags) ? post.tags.join(' ') : '')
-  if (category && !(categoryText || tagsText).includes(category)) return false
-  if (!query) return true
-  return [post.title, post.summary, content.description, content.body, content.excerpt, content.category, Array.isArray(post.tags) ? post.tags.join(' ') : '']
-    .some((value) => compactText(value).includes(query))
+async function loadPosts(task: TaskKey, category: string, page: number) {
+  // The connector has no text search, so recent posts are matched here.
+  const feed = await fetchSiteFeed(FEED_SIZE, { task, category: category || undefined, page, timeoutMs: 8000 })
+  return (feed?.posts || []).map((post): EditorialItem => ({ post, task }))
 }
 
-function SearchResultCard({ post, index }: { post: SitePost; index: number }) {
-  const task = getPostTaskKey(post) as TaskKey | null
-  // Route from the task config (e.g. /listing/<slug>); buildPostUrl can fall
-  // back to /posts for tasks missing from the enabled taskViews map, which 404s.
-  const taskRoute = SITE_CONFIG.tasks.find((item) => item.key === task)?.route
-  const href = `${taskRoute || `/${task || 'article'}`}/${post.slug}`
-  const image = getImage(post)
-  const summary = summaryOf(post)
-  const taskLabel = SITE_CONFIG.tasks.find((item) => item.key === task)?.label || 'Post'
-  const strong = index % 5 === 0
-
-  return (
-    <Link href={href} className={`group block overflow-hidden rounded-[2rem] border border-[var(--editable-border)] bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-2xl ${strong ? 'md:col-span-2' : ''}`}>
-      {image ? (
-        <div className={`relative overflow-hidden bg-black ${strong ? 'aspect-[16/7]' : 'aspect-[16/10]'}`}>
-          <img src={image} alt="" className="h-full w-full object-cover opacity-90 transition duration-500 group-hover:scale-105" />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent" />
-          <span className="absolute left-4 top-4 rounded-full bg-white px-3 py-1 text-[11px] font-black uppercase tracking-[0.18em] text-black">{taskLabel}</span>
-        </div>
-      ) : null}
-      <div className="p-5 sm:p-6">
-        {!image ? <span className="rounded-full bg-[var(--editable-page-text,#211713)] px-3 py-1 text-[11px] font-black uppercase tracking-[0.18em] text-white">{taskLabel}</span> : null}
-        <h2 className="mt-4 line-clamp-3 text-2xl font-black leading-[0.95] tracking-[-0.06em] text-[var(--editable-page-text,#211713)]">{post.title}</h2>
-        {summary ? <p className="mt-4 line-clamp-3 text-sm font-semibold leading-7 text-[var(--editable-page-text,#211713)]/65">{summary}</p> : null}
-        <span className="mt-5 inline-flex items-center gap-2 text-xs font-black uppercase tracking-[0.18em] opacity-60 group-hover:opacity-100">Open result <ArrowRight className="h-4 w-4" /></span>
-      </div>
-    </Link>
-  )
+async function search(tasks: TaskKey[], query: string, category: string) {
+  if (!query) {
+    const pages = await Promise.all(tasks.map(async (task) => (await fetchPaginatedTaskPosts(task, { limit: 24, category: category || undefined })).posts.map((post): EditorialItem => ({ post, task }))))
+    return pages.flat()
+  }
+  const rank = (items: EditorialItem[]) =>
+    items
+      .map((item) => ({ item, points: score(item.post, query) }))
+      .filter(({ points }) => points)
+      .sort((a, b) => b.points - a.points)
+      .map(({ item }) => item)
+  const recent = rank((await Promise.all(tasks.map((task) => loadPosts(task, category, 1)))).flat())
+  if (recent.length) return recent
+  const older = await Promise.all(tasks.flatMap((task) => OLDER_PAGES.map((page) => loadPosts(task, category, page))))
+  return rank(older.flat())
 }
+
+const selectClass = 'h-12 w-full border border-[var(--slot4-soft-muted-text)] bg-transparent px-3 text-base sm:w-52 lg:text-sm'
 
 export default async function SearchPage({ searchParams }: { searchParams?: Promise<{ q?: string; category?: string; task?: string; master?: string }> }) {
   const resolved = (await searchParams) || {}
-  const query = (resolved.q || '').trim()
-  const normalized = query.toLowerCase()
-  const category = (resolved.category || '').trim().toLowerCase()
-  const task = (resolved.task || '').trim().toLowerCase()
-  const useMaster = resolved.master !== '0'
-  const feed = await fetchSiteFeed(useMaster ? 1000 : 300, useMaster ? { fresh: true, category: category || undefined, task: task || undefined } : undefined)
-  const allowedTasks = new Set(['article', 'listing'])
-  const allPosts = feed?.posts?.length ? feed.posts : useMaster ? [] : SITE_CONFIG.tasks.filter((item) => item.enabled).flatMap((item) => getMockPostsForTask(item.key))
-  const posts = allPosts.filter((post) => { const key = getPostTaskKey(post); return key && allowedTasks.has(key) })
-  const results = posts.filter((post) => matches(post, normalized, category, task)).slice(0, normalized ? 80 : 36)
-  const enabledTasks = SITE_CONFIG.tasks.filter((item) => item.enabled)
+  const query = String(resolved.q || '').trim()
+  const requestedCategory = normalizeCategory(String(resolved.category || ''))
+  const category = CATEGORY_OPTIONS.some((item) => item.slug === requestedCategory) ? requestedCategory : ''
+  const available = enabledTasks()
+  const task = available.find((item) => item.key === resolved.task)?.key
+  const found = await search(task ? [task] : available.map((item) => item.key), lower(query), category)
+  const results = found.slice(0, MAX_RESULTS)
+
+  const heading = query ? `Results for “${query}”` : category ? `Latest in ${categoryName(category)}` : 'Latest posts'
+  const count = found.length > MAX_RESULTS ? `Showing the best ${MAX_RESULTS} matches` : `${results.length} ${results.length === 1 ? 'match' : 'matches'}`
 
   return (
     <EditableSiteShell>
-      <main className="min-h-screen bg-[var(--editable-page-bg,#fff7ee)] text-[var(--editable-page-text,#2f1d16)]">
-        <section className="mx-auto max-w-[var(--editable-container)] px-4 py-10 sm:px-6 lg:px-8 lg:py-16">
-          <div className="grid gap-8 rounded-[2.5rem] border border-[var(--editable-border)] bg-white/70 p-6 shadow-[0_30px_90px_rgba(15,23,42,0.08)] backdrop-blur md:grid-cols-[0.8fr_1.2fr] lg:p-10">
-            <div>
-              <p className="text-xs font-black uppercase tracking-[0.28em] opacity-55">{pagesContent.search.hero.badge}</p>
-              <h1 className="mt-5 text-5xl font-black leading-[0.92] tracking-[-0.08em] sm:text-7xl">{pagesContent.search.hero.title}</h1>
-              <p className="mt-6 max-w-xl text-base font-semibold leading-8 opacity-70">{pagesContent.search.hero.description}</p>
-            </div>
-            <form action="/search" className="self-end rounded-[2rem] border border-[var(--editable-border)] bg-[var(--editable-page-bg,#fff7ee)] p-4 sm:p-5">
-              <input type="hidden" name="master" value="1" />
-              <label className="flex items-center gap-3 rounded-2xl border border-[var(--editable-border)] bg-white px-4 py-3">
-                <Search className="h-5 w-5 opacity-45" />
-                <input name="q" defaultValue={query} placeholder={pagesContent.search.hero.placeholder} className="min-w-0 flex-1 bg-transparent text-base font-bold outline-none placeholder:text-current/35" />
-              </label>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label className="flex items-center gap-2 rounded-2xl border border-[var(--editable-border)] bg-white px-4 py-3">
-                  <Filter className="h-4 w-4 opacity-45" />
-                  <input name="category" defaultValue={category} placeholder="Category" className="min-w-0 flex-1 bg-transparent text-sm font-bold outline-none placeholder:text-current/35" />
-                </label>
-                <select name="task" defaultValue={task} className="rounded-2xl border border-[var(--editable-border)] bg-white px-4 py-3 text-sm font-black outline-none">
-                  <option value="">All content types</option>
-                  {enabledTasks.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-                </select>
-              </div>
-              <button className="mt-3 inline-flex h-12 w-full items-center justify-center rounded-2xl bg-[var(--editable-page-text,#2f1d16)] px-6 text-sm font-black uppercase tracking-[0.18em] text-[var(--editable-page-bg,#fff7ee)] transition hover:-translate-y-0.5" type="submit">Search</button>
-            </form>
+      <main className={`${dc.shell.container} pt-4 lg:pt-10`}>
+        <Breadcrumb items={[{ label: 'Home', href: '/' }, { label: 'Search' }]} />
+        <h1 className="mt-4 text-5xl font-medium leading-[1.05] sm:text-6xl lg:text-7xl">{pagesContent.search.hero.title}</h1>
+        <form action="/search" role="search" className="mt-10 flex flex-col gap-3 lg:mt-12 lg:flex-row lg:items-center">
+          <div className="flex h-12 flex-1 items-center gap-3 rounded-full border border-[var(--slot4-page-text)] px-5">
+            <Search className="h-4 w-4 shrink-0" />
+            <input key={query} name="q" type="search" defaultValue={query} aria-label="Search" placeholder={pagesContent.search.hero.placeholder} className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-[var(--slot4-muted-text)]" />
           </div>
-
-          <div className="mt-10 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p className="text-xs font-black uppercase tracking-[0.24em] opacity-50">{results.length} results</p>
-              <h2 className="mt-2 text-3xl font-black tracking-[-0.06em]">{query ? `Results for “${query}”` : pagesContent.search.resultsTitle}</h2>
-            </div>
-            <Link href="/article" className="inline-flex items-center gap-2 rounded-full border border-[var(--editable-border)] bg-white px-5 py-3 text-sm font-black">Browse latest <ArrowRight className="h-4 w-4" /></Link>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <select key={`c-${category}`} name="category" defaultValue={category} aria-label="Category" className={selectClass}>
+              <option value="">All categories</option>
+              {CATEGORY_OPTIONS.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}
+            </select>
+            <select key={`t-${task}`} name="task" defaultValue={task || ''} aria-label="Type" className={selectClass}>
+              <option value="">Everything</option>
+              {available.map((item) => <option key={item.key} value={item.key}>{taskLabel(item.key).plural}</option>)}
+            </select>
+            <button type="submit" className={dc.button.primary}>Search</button>
           </div>
+        </form>
 
-          {results.length ? (
-            <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-              {results.map((post, index) => <SearchResultCard key={post.id || post.slug} post={post} index={index} />)}
-            </div>
-          ) : (
-            <div className="mt-8 rounded-[2rem] border border-dashed border-[var(--editable-border)] bg-white/70 p-10 text-center">
-              <p className="text-2xl font-black tracking-[-0.04em]">No matching posts found.</p>
-              <p className="mt-3 text-sm font-semibold opacity-60">Try a different keyword, task type, or category.</p>
-            </div>
-          )}
-        </section>
+        <div className="mb-10 mt-16 flex flex-wrap items-baseline justify-between gap-x-8 gap-y-2 border-b border-[var(--slot4-page-text)] pb-5">
+          <h2 className="min-w-0 text-3xl font-medium">{heading}</h2>
+          {query ? <p className="text-sm text-[var(--slot4-muted-text)]">{count}</p> : null}
+        </div>
+        {results.length ? (
+          <PostGrid items={results} />
+        ) : (
+          <p className="max-w-lg py-6 text-lg leading-8 text-[var(--slot4-muted-text)]">{query || category ? 'Nothing matched. Try fewer words, another spelling, or all categories.' : 'New posts appear here as soon as they are published.'}</p>
+        )}
       </main>
     </EditableSiteShell>
   )
