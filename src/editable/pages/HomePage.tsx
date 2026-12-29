@@ -1,17 +1,14 @@
 import type { Metadata } from 'next'
 import { SchemaJsonLd } from '@/components/seo/schema-jsonld'
-import { SITE_CONFIG, type TaskKey } from '@/lib/site-config'
+import { SITE_CONFIG } from '@/lib/site-config'
 import { buildPageMetadata } from '@/lib/seo'
-import { fetchHomeTaskFeed, fetchHomeTimeSections, type HomeTimeSection } from '@/lib/task-data'
+import { fetchPaginatedTaskPosts } from '@/lib/task-data'
 import { pagesContent } from '@/editable/content/pages.content'
-import type { SitePost } from '@/lib/site-connector'
-import {
-  EditableHomeHero,
-  EditableMagazineSplit,
-  EditableTimeCollections,
-} from '@/editable/sections/HomeSections'
+import { enabledTasks, getCover } from '@/editable/lib/posts'
+import { EditableHomeEmpty, EditableHomeHero, EditableTimeCollections, type HomeSection } from '@/editable/sections/HomeSections'
 import { EditableSiteShell } from '@/editable/shell/EditableSiteShell'
 import { Ads } from '@/lib/ads'
+
 export const revalidate = 300
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -26,20 +23,16 @@ export async function generateMetadata(): Promise<Metadata> {
   })
 }
 
-type TaskFeedItem = { task: (typeof SITE_CONFIG.tasks)[number]; posts: SitePost[] }
-
-function uniquePosts(posts: SitePost[]) {
-  return Array.from(new Map(posts.map((post) => [post.slug || post.id || post.title, post])).values())
-}
-
 export default async function HomePage() {
-  const primaryTask = (SITE_CONFIG.tasks.find((task) => task.enabled)?.key || 'article') as TaskKey
-  const primaryRoute = SITE_CONFIG.taskViews[primaryTask] || `/${primaryTask}`
-  const taskFeed: TaskFeedItem[] = await fetchHomeTaskFeed(30, { timeoutMs: 2500 })
-  const primaryPosts = uniquePosts(
-    taskFeed.find(({ task }) => task.key === primaryTask)?.posts || taskFeed.flatMap(({ posts }) => posts)
-  ).slice(0, 30)
-  const timeSections: HomeTimeSection[] = await fetchHomeTimeSections(primaryTask, { limit: 10, timeoutMs: 2500 })
+  // One request per section: the mixed feed is dominated by whichever type
+  // was posted last, which can leave the other sections empty.
+  const loaded: HomeSection[] = await Promise.all(
+    enabledTasks().map(async ({ key }) => ({ task: key, posts: (await fetchPaginatedTaskPosts(key, { limit: 100 })).posts })),
+  )
+  // Reading material leads; the business directory follows.
+  const sections = loaded.filter(({ posts }) => posts.length).sort((a, b) => Number(a.task === 'listing') - Number(b.task === 'listing'))
+  const leadPosts = sections[0]?.posts || []
+  const featured = leadPosts.find((post) => getCover(post).src && !getCover(post).isLogo) || leadPosts[0]
   const baseUrl = SITE_CONFIG.baseUrl.replace(/\/$/, '')
 
   return (
@@ -58,38 +51,10 @@ export default async function HomePage() {
             },
           }}
         />
-
-        {/* Dark hero with carousel */}
-        <EditableHomeHero
-          primaryTask={primaryTask}
-          primaryRoute={primaryRoute}
-          posts={primaryPosts}
-          timeSections={timeSections}
-        />
-
-        <div className="mx-auto max-w-[1280px] px-4 py-4">
-          <Ads slot="header" showLabel eager className="mx-auto w-full" />
-        </div>
-
-        {/* Editor's Pick + Hot Right Now */}
-        <EditableMagazineSplit
-          primaryTask={primaryTask}
-          primaryRoute={primaryRoute}
-          posts={primaryPosts}
-          timeSections={timeSections}
-        />
-
-        {/* Editor Verified + Writer CTA + Stats + Authors + Latest Posts */}
-        <EditableTimeCollections
-          primaryTask={primaryTask}
-          primaryRoute={primaryRoute}
-          posts={primaryPosts}
-          timeSections={timeSections}
-        />
-
-        <div className="mx-auto max-w-[1280px] px-4 py-4">
-          <Ads slot="sidebar" showLabel eager className="mx-auto w-full" />
-        </div>
+        {featured ? <EditableHomeHero sections={sections} featured={featured} /> : <EditableHomeEmpty />}
+        <Ads slot="header" showLabel className="mx-auto mt-16 w-full px-5" />
+        {featured ? <EditableTimeCollections sections={sections} featured={featured} /> : null}
+        <Ads slot="sidebar" showLabel className="mx-auto mt-16 w-full px-5" />
       </main>
     </EditableSiteShell>
   )
